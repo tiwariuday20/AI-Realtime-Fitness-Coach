@@ -1,5 +1,6 @@
 import streamlit as st 
 import os
+import time
 from services.auth.login_wall import render_login_wall
 from services.state.session_defaults import initial_session_defaults
 from services.config.workout_config import EXERCISE_OPTIONS
@@ -7,6 +8,7 @@ from services.ui.style_loader import load_css , inject_local_font ,inject_webrtc
 from services.persistence.exercise_repository import init_db
 from streamlit_webrtc import webrtc_streamer, WebRtcMode
 from services.vision.exercise_video_processor import VideoProcessorClass
+from services.tracking.metrics import sync_metrics_update
 
 def main():
   st.set_page_config(
@@ -16,8 +18,9 @@ def main():
     layout="centered"
   )
 
-  load_css(os.path.join(os.getcwd(), "static", "style.css"))
-  inject_local_font(os.path.join(os.getcwd(), "static", "AdobeClean.otf"), "AdobeClean")
+  app_dir = os.path.dirname(os.path.abspath(__file__))
+  load_css(os.path.join(app_dir, "static", "style.css"))
+  inject_local_font(os.path.join(app_dir, "static", "AdobeClean.otf"), "AdobeClean")
 
   init_db()
 
@@ -38,7 +41,9 @@ def main():
     st.subheader("Workout Plan")
 
     if not workout_started:
-      st.selectbox("Exercise", options=EXERCISE_OPTIONS, key="plan_exercise")
+      plan_exercise = st.selectbox(
+        "Exercise", options=EXERCISE_OPTIONS, key="plan_exercise"
+      )
 
       st.number_input("Sets", min_value=0, max_value=50, key="plan_sets", step=1)
 
@@ -49,12 +54,21 @@ def main():
       start_session_button = st.button("Start Session", width="stretch", key="start_session_button")
 
       if start_session_button:
+        # Snapshot the widget values for the active workout. Metrics tracking
+        # reads exercise_type, target_sets, and reps_per_set while the workout runs.
+        st.session_state["exercise_type"] = plan_exercise
+        st.session_state["target_sets"] = int(st.session_state["plan_sets"])
+        st.session_state["reps_per_set"] = int(st.session_state["plan_reps"])
+        st.session_state["reps"] = 0
+        st.session_state["sets_completed"] = 0
+        st.session_state["current_set_reps"] = 0
+        st.session_state["last_saved_sets_completed"] = 0
         st.session_state["workout_started"] = True
         st.rerun()
     else:
-        exercise = st.session_state.get("plan_exercise")
-        sets = st.session_state.get("plan_sets")
-        reps = st.session_state.get("plan_reps")
+        exercise = st.session_state.get("exercise_type", st.session_state.get("plan_exercise"))
+        sets = st.session_state.get("target_sets", st.session_state.get("plan_sets"))
+        reps = st.session_state.get("reps_per_set", st.session_state.get("plan_reps"))
 
         st.info(f"**{exercise}** -- {sets} Sets / {reps} Reps")
 
@@ -67,12 +81,12 @@ def main():
     if workout_started:
          
          st.divider()
-         exercise =st.session_state.get("plan_exercise")
+         exercise = st.session_state.get("exercise_type", st.session_state.get("plan_exercise"))
          total_reps = st.session_state.get("reps")
          current_set_reps =st.session_state.get("current_set_reps")
-         reps_per_set = st.session_state.get("plan_reps")
+         reps_per_set = st.session_state.get("reps_per_set", st.session_state.get("plan_reps"))
          sets_completed = st.session_state.get("sets_completed")
-         target_sets =st.session_state.get("plan_sets")
+         target_sets = st.session_state.get("target_sets", st.session_state.get("plan_sets"))
          
 
          st.subheader("Progress")
@@ -156,6 +170,12 @@ def main():
           },
           async_processing=True
       )
+
+      sync_metrics_update(context)
+
+      if context.state.playing:
+            time.sleep(0.25)
+            st.rerun()
 
       
       inject_webrtc_styles()
